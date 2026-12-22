@@ -6,14 +6,24 @@ import 'dart:typed_data';
 
 /// One note of a synthesised tone.
 class Note {
-  const Note(this.frequency, {this.startMs = 0, required this.durationMs});
+  const Note(
+    this.frequency, {
+    this.startMs = 0,
+    required this.durationMs,
+    this.volume = 1,
+    this.decayMs,
+  });
   final double frequency;
   final int startMs;
   final int durationMs;
+  final double volume;
+
+  /// Makes the note die away from the start, like a tap, instead of holding.
+  final double? decayMs;
 }
 
 /// Same sounds the web build makes with the Web Audio API.
-const kTickNotes = [Note(900, durationMs: 55)];
+const kTickNotes = [Note(1800, durationMs: 30, volume: 0.35, decayMs: 4)];
 const kStartNotes = [
   Note(440, durationMs: 90),
   Note(660, startMs: 85, durationMs: 110),
@@ -30,9 +40,15 @@ Uint8List toneWav(List<Note> notes, {double gain = 0.35}) {
     final length = _toneRate * n.durationMs ~/ 1000;
     const fade = _toneRate * 5 ~/ 1000; // 5 ms fades avoid audible clicks
     for (var i = 0; i < length; i++) {
-      final envelope = math.min(1.0, math.min(i / fade, (length - i) / fade));
+      final decay = n.decayMs;
+      final envelope = decay == null
+          ? math.min(1.0, math.min(i / fade, (length - i) / fade))
+          : math.exp(-i * 1000 / (_toneRate * decay));
       samples[start + i] +=
-          math.sin(2 * math.pi * n.frequency * i / _toneRate) * gain * envelope;
+          math.sin(2 * math.pi * n.frequency * i / _toneRate) *
+          gain *
+          n.volume *
+          envelope;
     }
   }
   final out = ByteData(44 + samples.length * 2);

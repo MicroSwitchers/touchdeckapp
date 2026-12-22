@@ -309,8 +309,22 @@
           osc.stop(ctx.currentTime + dur + 0.08);
         } catch (e) {}
       },
-      // Short click played on every scan advance
-      tick: function () { this._tone(900, 0.055, 0.22); },
+      // Light tick for button presses and scan steps. It dies away within a few
+      // milliseconds, so it is heard as a tap and not as a beep.
+      tick: function (ctx) {
+        ctx = ctx || this._getCtx();
+        if (!ctx) return;
+        try {
+          var t = ctx.currentTime, osc = ctx.createOscillator(), amp = ctx.createGain();
+          osc.frequency.value = 1800;
+          amp.gain.setValueAtTime(0.12, t);
+          amp.gain.setTargetAtTime(0, t, 0.004);
+          osc.connect(amp);
+          amp.connect(ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.03);
+        } catch (e) {}
+      },
       // Ascending two-tone played when click-to-begin unpauses scanning
       start: function () {
         this._tone(440, 0.09, 0.30);

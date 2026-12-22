@@ -35,6 +35,16 @@ void main() {
     expect(boostWav(Uint8List(3), 5), isNull);
   });
 
+  test('the tick is a light tap, not a beep', () {
+    final tick = toneWav(kTickNotes);
+    expect(peak(tick) / 32767, lessThan(0.13));
+    // Practically silent after 20 ms.
+    final tail = ByteData.sublistView(tick, 44 + 44100 * 20 ~/ 1000 * 2);
+    for (var i = 0; i < tail.lengthInBytes; i += 2) {
+      expect(tail.getInt16(i, Endian.little).abs(), lessThan(40));
+    }
+  });
+
   test('copes with an unfinished header', () {
     final t = tone(0.1);
     ByteData.sublistView(t).setUint32(40, 0, Endian.little);
