@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -34,19 +34,116 @@
   <link rel="icon" type="image/png" href="favicon.png"/>
 
   <title>TapDeck</title>
+  <style>html, body { background: #09090b; overscroll-behavior: none; }</style>
   <link rel="manifest" href="manifest.json">
 
   <script>
-  // tdSetThemeColor — called by Dart whenever the background colour changes.
-  // Updates the theme-color meta tag so the iOS PWA status bar matches.
-  window.tdSetThemeColor = function(hex) {
-    var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) { meta.setAttribute('content', hex); }
+  // tdScreen — status-bar colour and fullscreen, called by Dart.
+  window.tdScreen = {
+    setThemeColor: function (hex) {
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) { meta.setAttribute('content', hex); }
+      document.body.style.backgroundColor = hex;
+    },
+    canFullscreen: function () {
+      var el = document.documentElement;
+      return !!(el.requestFullscreen || el.webkitRequestFullscreen) &&
+             !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+    },
+    setFullscreen: function (on) {
+      var el = document.documentElement;
+      var active = document.fullscreenElement || document.webkitFullscreenElement;
+      if (!!active === on || !this.canFullscreen()) { return; }
+      var fn = on
+        ? (el.requestFullscreen || el.webkitRequestFullscreen)
+        : (document.exitFullscreen || document.webkitExitFullscreen);
+      // Browsers refuse outside a user gesture; that is not an error for us.
+      var result = fn.call(on ? el : document);
+      if (result && result.catch) { result.catch(function () {}); }
+    }
   };
+
+  // tdStore — recorded audio in IndexedDB. Values are {type, data} with raw
+  // bytes because older Safari versions cannot store Blobs reliably.
+  window.tdStore = (function () {
+    var opening = null;
+    function open() {
+      if (!opening) {
+        opening = new Promise(function (resolve, reject) {
+          var req = indexedDB.open('tapdeck', 1);
+          req.onupgradeneeded = function () { req.result.createObjectStore('audio'); };
+          req.onsuccess = function () { resolve(req.result); };
+          req.onerror = function () { opening = null; reject(req.error); };
+        });
+      }
+      return opening;
+    }
+    // Runs fn(store) in one transaction; resolves once it is saved.
+    function run(mode, fn) {
+      return open().then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var tx = db.transaction('audio', mode);
+          fn(tx.objectStore('audio'));
+          tx.oncomplete = function () { resolve(null); };
+          tx.onerror = tx.onabort = function () { reject(tx.error); };
+        });
+      });
+    }
+    function each(prefix, mode, visit) {
+      return run(mode, function (store) {
+        store.openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff')).onsuccess = function (e) {
+          var cursor = e.target.result;
+          if (cursor) { visit(cursor); cursor.continue(); }
+        };
+      });
+    }
+    return {
+      put: function (key, blobUrl) {
+        return fetch(blobUrl)
+          .then(function (r) { return r.blob(); })
+          .then(function (blob) {
+            return new Response(blob).arrayBuffer().then(function (data) {
+              return run('readwrite', function (store) {
+                store.put({ type: blob.type, data: data }, key);
+              });
+            });
+          })
+          .then(function () { return true; })
+          .catch(function (e) { console.warn('[tdStore] save failed:', e); return false; });
+      },
+      remove: function (key) {
+        return run('readwrite', function (store) { store.delete(key); });
+      },
+      move: function (from, to) {
+        return run('readwrite', function (store) {
+          store.get(from).onsuccess = function (e) {
+            if (e.target.result) { store.put(e.target.result, to); }
+            else { store.delete(to); }
+            store.delete(from);
+          };
+        });
+      },
+      // Resolves with a JSON object of key → blob URL.
+      load: function (prefix) {
+        var urls = {};
+        return each(prefix, 'readonly', function (c) {
+          urls[c.key] = URL.createObjectURL(new Blob([c.value.data], { type: c.value.type }));
+        }).then(function () { return JSON.stringify(urls); });
+      },
+      size: function (prefix) {
+        var total = 0;
+        return each(prefix, 'readonly', function (c) { total += c.value.data.byteLength; })
+          .then(function () { return total; });
+      },
+      clear: function (prefix) {
+        return each(prefix, 'readwrite', function (c) { c.delete(); });
+      }
+    };
+  })();
   </script>
 
   <!--
-    TouchDeck Web Speech API helper.
+    TapDeck Web Speech API helper.
     Provides window.tdTTS with speak / stop / unlock methods.
     Also provides window.tdAudio for recorded-audio playback.
     Works on Chrome (desktop + Android) and Safari (iOS 14.5+).
@@ -55,7 +152,16 @@
   (function () {
     'use strict';
 
-    var synth = window.speechSynthesis;
+    // Some in-app browsers have no speech engine; a stub keeps the rest working.
+    var synth = window.speechSynthesis || {
+      getVoices: function () { return []; },
+      speak: function (u) { setTimeout(function () { if (u.onend) { u.onend(); } }, 0); },
+      cancel: function () {}, resume: function () {}
+    };
+    if (!window.SpeechSynthesisUtterance) {
+      window.SpeechSynthesisUtterance = function (text) { this.text = text; };
+    }
+    var _current       = null;  // the utterance whose events still matter
     var _safetyTimer   = null;
     var _speechDone    = false;
     var _speakingReal  = false; // true while real (non-warmup) speech plays
@@ -108,9 +214,9 @@
     // holding the audio session. Dart's async speak() call arrives
     // well within that window.
     //
-    // IMPORTANT: Only touchstart — NOT touchend or click.
-    // touchend is redundant; click fires AFTER Flutter handles the
-    // gesture (~300ms), which would disrupt recording/audio playback.
+    // touchend and click are primed too, but only when nothing real is
+    // speaking or playing — otherwise lifting the finger would talk over a
+    // recording that the same touch just started.
     // ═════════════════════════════════════════════════════════════
 
     var _lastPrimeTime = 0;
@@ -119,7 +225,7 @@
     function _touchPrime() {
       // Don't interrupt real speech, don't interfere with recording,
       // and throttle to once per 100ms.
-      if (_speakingReal) return;
+      if (_speakingReal || _currentAudio) return;
       if (_isRecording)  return;   // <-- KEY: skip when mic is active
       var now = Date.now();
       if (now - _lastPrimeTime < 100) return;
@@ -264,10 +370,8 @@
 
     window.tdAudio = {
       play: function (url, volume) {
-        if (_currentAudio) {
-          try { _currentAudio.pause(); _currentAudio.currentTime = 0; } catch(e) {}
-        }
-        
+        this.stop();
+
         var a = new Audio(url);
         _currentAudio = a;
 
@@ -286,8 +390,17 @@
             _audioGain = _audioCtx.createGain();
             _audioGain.gain.value = volume;
 
+            // Limiter: loud instead of distorted when the boost is high.
+            var limiter = _audioCtx.createDynamicsCompressor();
+            limiter.threshold.value = -3;
+            limiter.knee.value = 0;
+            limiter.ratio.value = 20;
+            limiter.attack.value = 0.002;
+            limiter.release.value = 0.1;
+
             _audioSrc.connect(_audioGain);
-            _audioGain.connect(_audioCtx.destination);
+            _audioGain.connect(limiter);
+            limiter.connect(_audioCtx.destination);
           } else {
             // Standard volume (0.0 to 1.0)
             a.volume = Math.min(Math.max(volume || 1, 0), 1);
@@ -297,18 +410,18 @@
           a.volume = Math.min(Math.max(volume || 1, 0), 1);
         }
 
-        a.onended = function () {
+        // Pausing a clip that is still starting rejects its play() promise, so
+        // ignore events from anything but the current clip.
+        function finish() {
+          if (_currentAudio !== a) return;
           _currentAudio = null;
           if (typeof window.tdAudioDone === 'function') { window.tdAudioDone(); }
-        };
-        a.onerror = function () {
-          _currentAudio = null;
-          if (typeof window.tdAudioDone === 'function') { window.tdAudioDone(); }
-        };
+        }
+        a.onended = finish;
+        a.onerror = finish;
         a.play().catch(function (e) {
           console.warn('[tdAudio] play failed:', e);
-          _currentAudio = null;
-          if (typeof window.tdAudioDone === 'function') { window.tdAudioDone(); }
+          finish();
         });
       },
       stop: function () {
@@ -316,30 +429,6 @@
           try { _currentAudio.pause(); _currentAudio.currentTime = 0; } catch(e) {}
           _currentAudio = null;
         }
-      },
-
-      // Convert a blob URL (from the recorder) to a base64 data URL.
-      // Returns a Promise<string> (the data URL), or resolves null on error.
-      toBase64: function (blobUrl) {
-        return new Promise(function (resolve) {
-          try {
-            var xhr = new XMLHttpRequest();
-            xhr.open('GET', blobUrl, true);
-            xhr.responseType = 'blob';
-            xhr.onload = function () {
-              if (xhr.status === 200) {
-                var reader = new FileReader();
-                reader.onloadend = function () { resolve(reader.result); };
-                reader.onerror = function () { resolve(null); };
-                reader.readAsDataURL(xhr.response);
-              } else {
-                resolve(null);
-              }
-            };
-            xhr.onerror = function () { resolve(null); };
-            xhr.send();
-          } catch (e) { resolve(null); }
-        });
       },
 
       // Convert a base64 data URL back to a fresh blob URL for playback.
@@ -405,8 +494,10 @@
         if (!bestVoice) { bestVoice = _pickVoice('en'); }
         if (bestVoice) { u.voice = bestVoice; }
 
+        _current = u;
         function _done() {
-          if (_speechDone) return;
+          // Some browsers fire onend for speech that was cancelled.
+          if (_speechDone || _current !== u) return;
           _speechDone = true;
           _speakingReal = false;
           if (_safetyTimer) { clearTimeout(_safetyTimer); _safetyTimer = null; }
@@ -447,17 +538,31 @@
     the page keeps running on the old JS until the user manually refreshes.
 
     controllerchange fires the moment the new SW claims this client.
-    We reload once (guard prevents an infinite loop on the very first install).
+    A first install also fires it, but there is nothing newer to load then. For
+    a real update we wait until the app is in the background, so it never
+    restarts while somebody is using it to talk.
   -->
   <script>
   (function () {
     if (!('serviceWorker' in navigator)) return;
-    var _reloaded = false;
+    if (!navigator.serviceWorker.controller) return;
+    var pending = false;
+    function reloadWhenHidden() {
+      if (pending && document.visibilityState === 'hidden') {
+        pending = false;
+        window.location.reload();
+      }
+    }
+    // An update that lands during a reload can leave that reload hanging. The
+    // page is closing anyway, so start the reload again.
+    var leaving = false;
+    window.addEventListener('beforeunload', function () { leaving = true; });
     navigator.serviceWorker.addEventListener('controllerchange', function () {
-      if (_reloaded) return;
-      _reloaded = true;
-      window.location.reload();
+      if (leaving) { window.location.reload(); return; }
+      pending = true;
+      reloadWhenHidden();
     });
+    document.addEventListener('visibilitychange', reloadWhenHidden);
   })();
   </script>
 
@@ -468,6 +573,7 @@
     ANY <input> or <textarea> receives focus while in fullscreen — including
     the hidden text field Flutter web uses internally for its text engine.
     The user never intends to type; Flutter just keeps that element around.
+    (Dart leaves fullscreen while Settings is open, so real typing still works.)
 
     Fix:
       1. On fullscreenchange (entering fullscreen) — blur any focused input.

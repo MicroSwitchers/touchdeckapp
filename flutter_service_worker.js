@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 const MANIFEST = 'flutter-app-manifest';
 const TEMP = 'flutter-temp-cache';
 const CACHE_NAME = 'flutter-app-cache';
@@ -7,8 +7,8 @@ const RESOURCES = {"assets/AssetManifest.bin": "d6d96d41e2ab0f9307e332de567cd843
 "assets/AssetManifest.bin.json": "f2d7e0e0a54786c73ccbe6ca8a2a2dac",
 "assets/AssetManifest.json": "a6c0a9caeac5c8fbdc9b96dcbd592efb",
 "assets/FontManifest.json": "dc3d03800ccca4601324923c0b1d6d57",
-"assets/fonts/MaterialIcons-Regular.otf": "4e12bc2a7bbc5a142347cd910b92566d",
-"assets/NOTICES": "e45345273992ce17e5f53f98b3930e38",
+"assets/fonts/MaterialIcons-Regular.otf": "299a48eac1665483c4adb0c687972ea5",
+"assets/NOTICES": "1ebcda47bd2913edd15c7867e89a8dfc",
 "assets/packages/cupertino_icons/assets/CupertinoIcons.ttf": "33b7d9392238c04c131b6ce224e13711",
 "assets/packages/record_web/assets/js/record.fixwebmduration.js": "1f0108ea80c8951ba702ced40cf8cdce",
 "assets/packages/record_web/assets/js/record.worklet.js": "6d247986689d283b7e45ccdf7214c2ff",
@@ -27,16 +27,16 @@ const RESOURCES = {"assets/AssetManifest.bin": "d6d96d41e2ab0f9307e332de567cd843
 "canvaskit/skwasm_heavy.wasm": "8034ad26ba2485dab2fd49bdd786837b",
 "favicon.png": "bfe75c09e3579456963601af6bd0f4d4",
 "flutter.js": "888483df48293866f9f41d3d9274a779",
-"flutter_bootstrap.js": "bc77147d8b1f439d4532002354c12b7a",
+"flutter_bootstrap.js": "96ff2696c8dcfa6dea43345276645ad2",
 "icons/Icon-192.png": "fd8f4af9c192c07cbf270d1083764ad4",
 "icons/Icon-512.png": "a58f8645372482f93800ad57303493e9",
 "icons/Icon-maskable-192.png": "fd8f4af9c192c07cbf270d1083764ad4",
 "icons/Icon-maskable-512.png": "a58f8645372482f93800ad57303493e9",
-"index.html": "0541f7801f2a7f2ede476e24d1ccd86f",
-"/": "0541f7801f2a7f2ede476e24d1ccd86f",
-"main.dart.js": "9dd4251f3981cb2183451e093a3f990c",
+"index.html": "f10c069babf773c30129d78ad5474ce7",
+"/": "f10c069babf773c30129d78ad5474ce7",
+"main.dart.js": "1b43a758bb7849f8ad093a278e41bd6c",
 "manifest.json": "1715b8d2d549e095de73c3f861c5d4cd",
-"version.json": "8480703c6c01c4fce88a729d3e69cb38"};
+"version.json": "6bf231d28099ac97db96aa1eea7cb631"};
 // The application shell files that are downloaded before a service worker can
 // start.
 const CORE = ["main.dart.js",
@@ -123,7 +123,7 @@ self.addEventListener("fetch", (event) => {
   }
   var origin = self.location.origin;
   var key = event.request.url.substring(origin.length + 1);
-  var _base = "touchdeckapp/"; if (key.startsWith(_base)) { key = key.substring(_base.length); }
+  if (key.startsWith('touchdeckapp/')) key = key.substring('touchdeckapp/'.length);
   // Redirect URLs to the index.html
   if (key.indexOf('?v=') != -1) {
     key = key.split('?v=')[0];
