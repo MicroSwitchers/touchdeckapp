@@ -1,0 +1,43 @@
+# Checks the app and runs integration_test on an iPhone and an iPad simulator.
+name: Test
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.35.7
+          cache: true
+      - run: flutter analyze
+      - run: flutter test
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.35.7
+          cache: true
+      - name: Start an ${{ matrix.device }} simulator
+        run: |
+          id=$(xcrun simctl list devices available | grep "${{ matrix.device }}" | grep -oE '[0-9A-F-]{36}' | head -1)
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
+      - run: flutter test integration_test -d "$SIMULATOR"

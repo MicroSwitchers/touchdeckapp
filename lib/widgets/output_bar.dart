@@ -1,203 +1,129 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-/// Floating output bar that shows the last spoken phrase, or an animated
-/// waveform when audio is playing but there is no text caption.
-class OutputBar extends StatefulWidget {
+/// Caption for the phrase being spoken, or an animated waveform while a
+/// recording without a caption is playing. Takes no space when idle.
+class OutputBar extends StatelessWidget {
+  const OutputBar({super.key, this.text, this.isPlaying = false});
+
   final String? text;
   final bool isPlaying;
-  final Offset position; // percentage 0-100
-  final double scale;
-
-  const OutputBar({
-    super.key,
-    this.text,
-    this.isPlaying = false,
-    this.position = const Offset(50, 92),
-    this.scale = 1.0,
-  });
 
   @override
-  State<OutputBar> createState() => _OutputBarState();
+  Widget build(BuildContext context) {
+    final caption = text ?? '';
+    final size = MediaQuery.sizeOf(context);
+    final Widget content;
+    if (caption.isNotEmpty) {
+      content = _bubble(
+        size,
+        key: ValueKey(caption),
+        child: Text(
+          caption,
+          textAlign: TextAlign.center,
+          maxLines: size.height < 500 ? 2 : 4,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: size.shortestSide < 400 ? 20 : 26,
+            fontWeight: FontWeight.w600,
+            height: 1.25,
+            color: Colors.white,
+          ),
+        ),
+      );
+    } else if (isPlaying) {
+      content = _bubble(
+        size,
+        key: const ValueKey('__wave__'),
+        child: const _Waveform(),
+      );
+    } else {
+      content = const SizedBox.shrink();
+    }
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 200),
+      child: content,
+    );
+  }
+
+  Widget _bubble(Size size, {required Key key, required Widget child}) {
+    return Container(
+      key: key,
+      constraints: BoxConstraints(maxWidth: math.min(size.width * 0.9, 900)),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+      decoration: BoxDecoration(
+        // Solid enough to read on every background, including white.
+        color: const Color(0xF01A1A24),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x66000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
 }
 
-class _OutputBarState extends State<OutputBar>
+class _Waveform extends StatefulWidget {
+  const _Waveform();
+
+  @override
+  State<_Waveform> createState() => _WaveformState();
+}
+
+class _WaveformState extends State<_Waveform>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _wave;
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  )..repeat();
 
-  bool get _hasText => widget.text != null && widget.text!.isNotEmpty;
-  bool get _showWave => widget.isPlaying && !_hasText;
-  bool get _visible => _hasText || _showWave;
-
-  @override
-  void initState() {
-    super.initState();
-    _wave = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    );
-    _syncAnimation();
-  }
-
-  @override
-  void didUpdateWidget(OutputBar old) {
-    super.didUpdateWidget(old);
-    _syncAnimation();
-  }
-
-  void _syncAnimation() {
-    if (_showWave) {
-      if (!_wave.isAnimating) _wave.repeat();
-    } else {
-      if (_wave.isAnimating) _wave.stop();
-    }
-  }
+  // Whole-number speeds so the loop has no visible jump.
+  static const _phases = [0.0, 1.05, 2.1, 0.52, 1.57];
+  static const _speeds = [1, 2, 1, 2, 1];
 
   @override
   void dispose() {
-    _wave.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!_visible) return const SizedBox.shrink();
-
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      top: 0,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final left = constraints.maxWidth * widget.position.dx / 100;
-          final top = constraints.maxHeight * widget.position.dy / 100;
-          return Stack(
+    return Semantics(
+      label: 'Playing recording',
+      child: SizedBox(
+        height: 28,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) => Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Positioned(
-                left: left,
-                top: top,
-                child: FractionalTranslation(
-                  translation: const Offset(-0.5, -0.5),
-                  child: Transform.scale(
-                    scale: widget.scale,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(24),
-                      child: BackdropFilter(
-                        filter: ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-                        child: Container(
-                          constraints: BoxConstraints(
-                            maxWidth:
-                                MediaQuery.of(context).size.width * 0.88,
+              for (var i = 0; i < _phases.length; i++)
+                Container(
+                  width: 5,
+                  height:
+                      16.5 +
+                      11.5 *
+                          math.sin(
+                            _controller.value * 2 * math.pi * _speeds[i] +
+                                _phases[i],
                           ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 36,
-                            vertical: 18,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                              width: 1,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.50),
-                                blurRadius: 40,
-                                offset: const Offset(0, 12),
-                              ),
-                            ],
-                          ),
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 220),
-                            transitionBuilder: (child, anim) =>
-                                FadeTransition(opacity: anim, child: child),
-                            child: _hasText
-                                ? SelectionContainer.disabled(
-                                    child: Text(
-                                      widget.text!,
-                                      key: ValueKey(widget.text),
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        fontSize: 26,
-                                        fontWeight: FontWeight.w600,
-                                        letterSpacing: 0.2,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  )
-                                : _WaveformBars(
-                                    key: const ValueKey('__wave__'),
-                                    controller: _wave,
-                                  ),
-                          ),
-                        ),
-                      ),
-                    ),
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(3),
                   ),
                 ),
-              ),
             ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Animated equaliser bars — shown in place of text for audio-only buttons
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _WaveformBars extends AnimatedWidget {
-  const _WaveformBars({
-    super.key,
-    required AnimationController controller,
-  }) : super(listenable: controller);
-
-  // Phase offsets (radians) and speed multipliers per bar — chosen so the bars
-  // never all peak or dip together, giving a natural flowing look.
-  static const _phases = [0.00, 1.05, 2.10, 0.52, 1.57];
-  static const _speeds = [1.00, 1.30, 0.85, 1.15, 0.70];
-
-  static const _barCount  = 5;
-  static const _barWidth  = 5.0;
-  static const _barGap    = 4.0;
-  static const _minHeight = 5.0;
-  static const _maxHeight = 28.0;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = (listenable as AnimationController).value; // 0..1 repeating
-
-    return SizedBox(
-      height: _maxHeight,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: List.generate(_barCount, (i) {
-          final angle = t * 2 * math.pi * _speeds[i] + _phases[i];
-          final frac  = math.sin(angle) * 0.5 + 0.5; // 0..1
-          final h     = _minHeight + (_maxHeight - _minHeight) * frac;
-
-          return Padding(
-            padding: EdgeInsets.only(left: i == 0 ? 0 : _barGap),
-            child: Align(
-              alignment: Alignment.center,
-              child: Container(
-                width: _barWidth,
-                height: h,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.82),
-                  borderRadius: BorderRadius.circular(3),
-                ),
-              ),
-            ),
-          );
-        }),
+          ),
+        ),
       ),
     );
   }

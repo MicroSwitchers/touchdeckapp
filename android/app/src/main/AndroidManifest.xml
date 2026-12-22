@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- Recording is optional, so devices without a microphone are fine. -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <application
-        android:label="touch_deck"
+        android:label="TapDeck"
         android:name="${applicationName}"
         android:icon="@mipmap/launcher_icon">
         <activity
@@ -42,6 +44,10 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- Without this, Android 11+ hides the text-to-speech engine. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
         </intent>
     </queries>
 </manifest>

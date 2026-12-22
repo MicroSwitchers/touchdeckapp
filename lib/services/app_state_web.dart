@@ -1,297 +1,280 @@
+// Browser implementation of the platform interface used by AppState.
+// app_state_io.dart implements the same functions for native — keep the two
+// in step.
 //
-// Web-specific platform helpers for TouchDeck.
-// Uses dart:js_interop and dart:js_interop_unsafe (both Dart-SDK built-ins,
-// no deprecated dart:html or dart:js_util needed).
-//
-// The JS-side counterpart is window.tdTTS defined in web/index.html.
+// The JS side (window.tdTTS, tdAudio, tdStore, …) lives in web/index.html.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
 import 'package:record/record.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-// ─────────────────────────────────────────────────────────────────────────
-// Feature flags
-// ─────────────────────────────────────────────────────────────────────────
-
-bool get hasFileAudio => true;
-bool get hasRecording => true;
-
-// ─────────────────────────────────────────────────────────────────────────
-// Haptics — Web Vibration API (Android Chrome; iOS Safari does not support it)
-// ─────────────────────────────────────────────────────────────────────────
-
-Future<void> vibrateDevice() async {
+/// Calls window.[object].[method], returning null if either is missing.
+JSAny? _call(String object, String method, [List<JSAny?> args = const []]) {
   try {
-    final nav = globalContext['navigator'];
-    if (nav != null) {
-      // navigator.vibrate(40) — vibrate for 40 ms
-      (nav as JSObject).callMethodVarArgs('vibrate'.toJS, [40.toJS]);
-    }
-  } catch (_) {}
-}
-
-// ─────────────────────────────────────────────────────────────────────────
-// Audio storage — web uses in-memory blob URL map (ephemeral per session)
-// ─────────────────────────────────────────────────────────────────────────
-
-/// Maps 'btnId_idx' → blob URL returned by record_web after stop().
-final Map<String, String> _webAudioPaths = {};
-
-AudioRecorder createRecorder() => AudioRecorder();
-
-/// Returns the recorded blob URL for this button/phrase, or '' if none.
-Future<String> audioFilePath(String btnId, int idx, [int slot = 0]) async =>
-    _webAudioPaths['${btnId}_$idx'] ?? '';
-
-/// A path is valid if it's a non-empty blob (or data) URL we recorded.
-Future<bool> audioFileExists(String path) async =>
-    path.isNotEmpty && _webAudioPaths.containsValue(path);
-
-/// Store the blob URL returned by record_web when a recording finishes.
-void storeWebAudioPath(String btnId, int idx, String blobUrl) {
-  _webAudioPaths['${btnId}_$idx'] = blobUrl;
-}
-
-/// Discard the stored blob URL for a deleted recording.
-void clearWebAudioPath(String btnId, int idx) {
-  _webAudioPaths.remove('${btnId}_$idx');
-}
-
-Future<void> deleteAudioFile(String path) async {
-  _webAudioPaths.removeWhere((_, v) => v == path);
-}
-
-Future<int> getAudioStorageSize() async => 0;
-
-Future<void> clearAllAudioFiles([int slot = 0]) async {
-  _webAudioPaths.clear();
-}
-
-/// Clear all stored blob URL paths (called when switching slots).
-/// Does NOT delete audio data from prefs — only clears the in-memory map.
-void clearAllWebAudioPaths() {
-  _webAudioPaths.clear();
-}
-
-/// Convert a blob URL to a base64 data URL via the JS tdAudio.toBase64 helper.
-/// Returns null if conversion fails or JS is unavailable.
-Future<String?> audioBlobToBase64(String blobUrl) async {
-  try {
-    final audio = globalContext['tdAudio'];
-    if (audio == null) return null;
-    final result = (audio as JSObject)
-        .callMethodVarArgs('toBase64'.toJS, [blobUrl.toJS]);
-    if (result == null) return null;
-    final jsStr = await (result as JSPromise<JSString?>).toDart;
-    return jsStr?.toDart;
+    final target = globalContext[object];
+    if (target == null) return null;
+    return (target as JSObject).callMethodVarArgs(method.toJS, args);
   } catch (_) {
     return null;
   }
 }
 
-/// Convert a base64 data URL back to a fresh blob URL via tdAudio.fromBase64.
-/// Returns null if conversion fails.
-String? audioBase64ToBlobUrl(String base64) {
+Future<T?> _await<T extends JSAny?>(JSAny? promise) async {
+  if (promise == null) return null;
   try {
-    final audio = globalContext['tdAudio'];
-    if (audio == null) return null;
-    final result = (audio as JSObject)
-        .callMethodVarArgs('fromBase64'.toJS, [base64.toJS]);
-    if (result == null) return null;
-    return (result as JSString).toDart;
+    return await (promise as JSPromise<T>).toDart;
   } catch (_) {
     return null;
   }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// TTS — delegates to window.tdTTS JS helper (see web/index.html)
+// Display
 // ─────────────────────────────────────────────────────────────────────────
 
-/// Pending Dart callback to fire when the current utterance ends.
-void Function()? _webTtsOnComplete;
+/// False on iPhone, where Safari has no Fullscreen API for pages.
+bool get supportsFullscreen {
+  final enabled = _call('tdScreen', 'canFullscreen');
+  return enabled != null && (enabled as JSBoolean).toDart;
+}
 
-bool _callbackRegistered = false;
+void setFullscreenMode(bool value) =>
+    _call('tdScreen', 'setFullscreen', [value.toJS]);
 
-/// Register window.tdTTSDone and window.tdAudioDone as Dart callback bridges.
-/// Must be called once at app startup.
-void initWebTtsCallback() {
-  if (_callbackRegistered) return;
-  _callbackRegistered = true;
+/// Keeps the browser / PWA status bar the same colour as the app.
+void setThemeColor(String hex) =>
+    _call('tdScreen', 'setThemeColor', [hex.toJS]);
+
+// ─────────────────────────────────────────────────────────────────────────
+// Haptics — Android Chrome only; iOS Safari has no vibration API
+// ─────────────────────────────────────────────────────────────────────────
+
+bool get supportsHaptics {
+  try {
+    return (globalContext['navigator'] as JSObject).has('vibrate');
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> vibrateDevice() async => _call('navigator', 'vibrate', [40.toJS]);
+
+// ─────────────────────────────────────────────────────────────────────────
+// Text to speech
+// ─────────────────────────────────────────────────────────────────────────
+
+void Function()? _ttsDone;
+void Function()? _playbackDone;
+
+/// Registers the JS → Dart completion callbacks.
+Future<void> initSpeech() async {
   globalContext['tdTTSDone'] = () {
-    final cb = _webTtsOnComplete;
-    _webTtsOnComplete = null;
-    cb?.call();
+    final done = _ttsDone;
+    _ttsDone = null;
+    done?.call();
   }.toJS;
   globalContext['tdAudioDone'] = () {
-    final cb = _webAudioOnComplete;
-    _webAudioOnComplete = null;
-    cb?.call();
+    final done = _playbackDone;
+    _playbackDone = null;
+    done?.call();
   }.toJS;
 }
 
-/// Unlock is now handled at the raw DOM level (touchstart/click)
-/// in index.html. This is a no-op kept for API compatibility.
-void unlockTtsForMobileBrowser(dynamic ignored) {
-  // No-op — global unlock happens at the DOM level
-}
-
-/// Speak [text] at [rate] using the voice identified by [voiceURI].
-/// Passes the voiceURI to JS so it can select the matching SpeechSynthesisVoice.
-/// Fires [onComplete] when the utterance finishes.
-void ttsSpeak(String text, double rate, double volume, String voiceURI, void Function() onComplete) {
-  _webTtsOnComplete = onComplete;
-  try {
-    final tts = globalContext['tdTTS'];
-    if (tts != null) {
-      (tts as JSObject).callMethodVarArgs('speak'.toJS, [text.toJS, rate.toJS, volume.toJS, voiceURI.toJS]);
-    } else {
-      // tdTTS not available — complete immediately so the app doesn't hang
-      _webTtsOnComplete = null;
-      onComplete();
-    }
-  } catch (_) {
-    _webTtsOnComplete = null;
+void ttsSpeak(
+  String text,
+  double rate,
+  double volume,
+  String voiceId,
+  void Function() onComplete,
+) {
+  if (globalContext['tdTTS'] == null) {
     onComplete();
+    return;
   }
+  _ttsDone = onComplete;
+  _call('tdTTS', 'speak', [text.toJS, rate.toJS, volume.toJS, voiceId.toJS]);
 }
 
-/// Returns the list of available SpeechSynthesisVoices from the browser.
-/// Each entry has keys: name, uri, lang, local (string 'true'/'false').
-Future<List<Map<String, dynamic>>> getWebVoices() async {
+void ttsStop() {
+  // Leave the silent iOS warm-up utterance alone when nothing real is playing.
+  if (_ttsDone == null) return;
+  _ttsDone = null;
+  _call('tdTTS', 'stop');
+}
+
+Future<List<Map<String, dynamic>>> getVoices() async {
   try {
-    final tts = globalContext['tdTTS'];
-    if (tts == null) return [];
-    final jsResult = (tts as JSObject).callMethodVarArgs('getVoices'.toJS, []);
-    if (jsResult == null) return [];
-    final jsonStr = (jsResult as JSString).toDart;
-    final list = jsonDecode(jsonStr) as List<dynamic>;
-    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    final json = _call('tdTTS', 'getVoices');
+    if (json == null) return [];
+    return (jsonDecode((json as JSString).toDart) as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
   } catch (_) {
     return [];
   }
 }
 
-/// Stop any active speech and discard the pending callback.
-void ttsStop() {
-  _webTtsOnComplete = null;
-  try {
-    final tts = globalContext['tdTTS'];
-    if (tts != null) (tts as JSObject).callMethodVarArgs('stop'.toJS, []);
-  } catch (_) {}
-}
-
 // ─────────────────────────────────────────────────────────────────────────
-// Direct JS audio playback — bypasses audioplayers which breaks on iOS
-// because its async gaps lose the user-gesture context.
-// Uses window.tdAudio defined in web/index.html.
+// Interface sounds
 // ─────────────────────────────────────────────────────────────────────────
 
-void Function()? _webAudioOnComplete;
+void playTick() => _call('tdTick', 'tick');
+void playScanStartSound() => _call('tdTick', 'start');
 
-/// Play recorded audio directly via JS <audio> element.
-/// [url] is a blob URL from recording. [volume] should be 0.0–1.0.
-/// Fires [onComplete] when playback ends.
-void webPlayAudio(String url, double volume, void Function() onComplete) {
-  _webAudioOnComplete = onComplete;
-  try {
-    final audio = globalContext['tdAudio'];
-    if (audio != null) {
-      (audio as JSObject).callMethodVarArgs('play'.toJS, [url.toJS, volume.toJS]);
-    } else {
-      _webAudioOnComplete = null;
-      onComplete();
-    }
-  } catch (_) {
-    _webAudioOnComplete = null;
-    onComplete();
-  }
-}
-
-/// Stop any currently playing recorded audio.
-void webStopAudio() {
-  _webAudioOnComplete = null;
-  try {
-    final audio = globalContext['tdAudio'];
-    if (audio != null) (audio as JSObject).callMethodVarArgs('stop'.toJS, []);
-  } catch (_) {}
-}
-
-/// Synchronous path lookup — no async gaps, keeps iOS gesture context.
-String audioFilePathSync(String btnId, int idx, [int slot = 0]) =>
-    _webAudioPaths['${btnId}_$idx'] ?? '';
-
-/// Synchronous existence check.
-bool audioFileExistsSync(String path) =>
-    path.isNotEmpty && _webAudioPaths.containsValue(path);
-
-// ─────────────────────────────────────────────────────────────────────────
-// Recording coordination — synchronously signal the JS side so it can
-// gate _touchPrime and clear TTS state around getUserMedia calls.
-// ─────────────────────────────────────────────────────────────────────────
-
-/// Call synchronously BEFORE starting a recording.
-/// Cancels any pending TTS and prevents _touchPrime from firing during mic use.
-void prepareWebRecording() {
-  try {
-    final rec = globalContext['tdRecord'];
-    if (rec != null) (rec as JSObject).callMethodVarArgs('prepare'.toJS, []);
-  } catch (_) {}
-}
-
-/// Call AFTER recording is fully stopped.
-/// Re-enables _touchPrime so subsequent TTS taps work normally.
-void cleanupWebRecording() {
-  try {
-    final rec = globalContext['tdRecord'];
-    if (rec != null) (rec as JSObject).callMethodVarArgs('cleanup'.toJS, []);
-  } catch (_) {}
-}
-
-// ─────────────────────────────────────────────────────────────────────────
-// Fullscreen — uses the browser Fullscreen API
-// ─────────────────────────────────────────────────────────────────────────
-
-void setWebFullscreen(bool value) {
-  try {
-    final doc = globalContext['document'] as JSObject?;
-    if (doc == null) return;
-    if (value) {
-      final docEl = doc['documentElement'] as JSObject?;
-      docEl?.callMethodVarArgs('requestFullscreen'.toJS, []);
-    } else {
-      // Only call exitFullscreen if the document currently has a fullscreen element
-      final fullscreenEl = doc['fullscreenElement'];
-      if (fullscreenEl != null) {
-        doc.callMethodVarArgs('exitFullscreen'.toJS, []);
-      }
-    }
-  } catch (_) {}
-}
-
-// ─────────────────────────────────────────────────────────────────────────
-// Scan tick sounds — delegates to window.tdTick (see web/index.html)
-// ─────────────────────────────────────────────────────────────────────────
-
-void playTick() {
-  try {
-    final t = globalContext['tdTick'];
-    if (t != null) (t as JSObject).callMethodVarArgs('tick'.toJS, []);
-  } catch (_) {}
-}
-
-void playScanStartSound() {
-  try {
-    final t = globalContext['tdTick'];
-    if (t != null) (t as JSObject).callMethodVarArgs('start'.toJS, []);
-  } catch (_) {}
-}
-
-// Plays the confirm tone and returns a Future that resolves once it has finished.
-// The start() tone: note 1 at 0ms (90ms), note 2 at 85ms (110ms) — total ~280ms.
+/// Resolves once the tone has finished sounding.
 Future<void> playConfirmTone() async {
   playScanStartSound();
   await Future.delayed(const Duration(milliseconds: 310));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Recordings
+//
+// Audio is kept in IndexedDB (via tdStore). Versions up to 1.1 kept it as
+// base64 in localStorage, whose ~5 MB limit is only a few minutes of sound;
+// loadRecordings moves those over. [_urls] maps '<buttonId>_<phrase>' to a blob
+// URL so playback can start synchronously, which iOS Safari requires.
+// ─────────────────────────────────────────────────────────────────────────
+
+final Map<String, String> _urls = {};
+
+String _storeKey(String btnId, int idx, int slot) => '$slot/${btnId}_$idx';
+
+AudioRecorder createRecorder() => AudioRecorder();
+
+Future<RecordConfig> recordingConfig(AudioRecorder recorder) async {
+  // Safari records AAC; some Chromium builds and Firefox only offer Opus.
+  var encoder = AudioEncoder.wav;
+  for (final candidate in const [AudioEncoder.aacLc, AudioEncoder.opus]) {
+    if (await recorder.isEncoderSupported(candidate)) {
+      encoder = candidate;
+      break;
+    }
+  }
+  return RecordConfig(encoder: encoder, bitRate: 96000, numChannels: 1);
+}
+
+/// Frees the iOS audio session for the microphone. The delay lets speech that
+/// was just cancelled finish releasing it.
+Future<void> prepareRecording() async {
+  _call('tdRecord', 'prepare');
+  await Future.delayed(const Duration(milliseconds: 150));
+}
+
+Future<void> finishRecording() async => _call('tdRecord', 'cleanup');
+
+/// The browser recorder returns a blob URL and ignores the path.
+Future<String> newRecordingPath() async => '';
+
+/// Stores a finished recording. Returns false if it could not be saved; it
+/// still plays until the page is closed.
+Future<bool> saveRecording(
+  String source,
+  String btnId,
+  int idx,
+  int slot,
+) async {
+  _urls['${btnId}_$idx'] = source;
+  final ok = await _await<JSBoolean>(
+    _call('tdStore', 'put', [_storeKey(btnId, idx, slot).toJS, source.toJS]),
+  );
+  return ok?.toDart ?? false;
+}
+
+Future<void> deleteRecording(String btnId, int idx, int slot) async {
+  _urls.remove('${btnId}_$idx');
+  await _await(_call('tdStore', 'remove', [_storeKey(btnId, idx, slot).toJS]));
+}
+
+Future<void> moveRecording(String btnId, int from, int to, int slot) async {
+  final url = _urls.remove('${btnId}_$from');
+  if (url == null) {
+    _urls.remove('${btnId}_$to');
+  } else {
+    _urls['${btnId}_$to'] = url;
+  }
+  await _await(
+    _call('tdStore', 'move', [
+      _storeKey(btnId, from, slot).toJS,
+      _storeKey(btnId, to, slot).toJS,
+    ]),
+  );
+}
+
+/// Keys of every recording saved for [slot], or null if storage could not be
+/// read.
+Future<Set<String>?> loadRecordings(int slot, SharedPreferences prefs) async {
+  _urls.clear();
+
+  final legacyPrefix = 'slot_${slot}_audio_';
+  final legacy = prefs
+      .getKeys()
+      .where((k) => k.startsWith(legacyPrefix))
+      .toList();
+  for (final key in legacy) {
+    final id = key.substring(legacyPrefix.length);
+    final data = prefs.getString(key);
+    final url = data == null
+        ? null
+        : (_call('tdAudio', 'fromBase64', [data.toJS]) as JSString?)?.toDart;
+    if (url == null) continue;
+    _urls[id] = url;
+    final moved = await _await<JSBoolean>(
+      _call('tdStore', 'put', ['$slot/$id'.toJS, url.toJS]),
+    );
+    if (moved?.toDart ?? false) await prefs.remove(key);
+  }
+
+  final json = await _await<JSString?>(
+    _call('tdStore', 'load', ['$slot/'.toJS]),
+  );
+  if (json == null) return _urls.isEmpty ? null : _urls.keys.toSet();
+  for (final MapEntry(:key, :value)
+      in (jsonDecode(json.toDart) as Map<String, dynamic>).entries) {
+    _urls[key.substring('$slot/'.length)] = value as String;
+  }
+  return _urls.keys.toSet();
+}
+
+Future<int> recordingsSize(int slot) async {
+  final size = await _await<JSNumber>(
+    _call('tdStore', 'size', ['$slot/'.toJS]),
+  );
+  return size?.toDartInt ?? 0;
+}
+
+Future<void> clearRecordings(int slot) async {
+  _urls.clear();
+  await _await(_call('tdStore', 'clear', ['$slot/'.toJS]));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Playback — a plain <audio> element, started synchronously so that iOS
+// Safari still sees it as part of the user's tap
+// ─────────────────────────────────────────────────────────────────────────
+
+void playRecording(
+  String btnId,
+  int idx,
+  int slot,
+  double gain,
+  void Function() onComplete,
+) {
+  final url = _urls['${btnId}_$idx'];
+  if (url == null || globalContext['tdAudio'] == null) {
+    onComplete();
+    return;
+  }
+  _playbackDone = onComplete;
+  _call('tdAudio', 'play', [url.toJS, gain.toJS]);
+}
+
+void stopPlayback() {
+  if (_playbackDone == null) return;
+  _playbackDone = null;
+  _call('tdAudio', 'stop');
 }
