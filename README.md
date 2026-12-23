@@ -31,7 +31,8 @@ grant it first:
 The live site, https://microswitchers.github.io/touchdeckapp/, is the `gh-pages`
 branch. Raise `version` in `pubspec.yaml`, run `bash tool/build_web.sh`, then
 commit the contents of `build/web` to `gh-pages`. A plain `flutter build web` is
-not enough: the script also makes the service worker work under `/touchdeckapp/`.
+not enough: the script also adds the service worker that keeps installed apps up
+to date (`tool/service_worker.js`). They notice a release by its version number.
 
 ## Code
 

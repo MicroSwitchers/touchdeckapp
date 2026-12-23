@@ -219,6 +219,12 @@
     // recording that the same touch just started.
     // ═════════════════════════════════════════════════════════════
 
+    // Only iPhone and iPad need this. Android can ignore the low volume and
+    // read the full stops aloud ("dot, dot, dot"). iPads may call themselves
+    // Macs, but no Mac has a touch screen.
+    var _needsPriming = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
     var _lastPrimeTime = 0;
     var _isRecording    = false;  // set by Dart before/after getUserMedia
 
@@ -246,9 +252,11 @@
     }
 
     // Capture-phase: fires before Flutter's handlers
-    document.addEventListener('touchstart', _touchPrime, { passive: true, capture: true });
-    document.addEventListener('touchend',   _touchPrime, { passive: true, capture: true });
-    document.addEventListener('click',      _touchPrime, { passive: true, capture: true });
+    if (_needsPriming) {
+      document.addEventListener('touchstart', _touchPrime, { passive: true, capture: true });
+      document.addEventListener('touchend',   _touchPrime, { passive: true, capture: true });
+      document.addEventListener('click',      _touchPrime, { passive: true, capture: true });
+    }
 
     // ═════════════════════════════════════════════════════════════
     // tdRecord — called by Dart to coordinate iOS audio session
@@ -545,38 +553,61 @@
   </script>
 
   <!--
-    Service Worker auto-update.
+    Updates.
 
-    Flutter's service worker uses skipWaiting() + clients.claim() so a freshly
-    deployed SW activates immediately in the background. Without this listener
-    the page keeps running on the old JS until the user manually refreshes.
-
-    controllerchange fires the moment the new SW claims this client.
-    A first install also fires it, but there is nothing newer to load then. For
-    a real update we wait until the app is in the background, so it never
-    restarts while somebody is using it to talk.
+    Opening the app online loads the newest files (see tool/service_worker.js).
+    An installed app can also stay open for days, so coming back to it compares
+    its version with the published one. A newer version is loaded at once if the
+    app has not been touched yet; otherwise when it is next in the background,
+    so it never restarts while somebody is using it to talk.
   -->
   <script>
   (function () {
     if (!('serviceWorker' in navigator)) return;
-    if (!navigator.serviceWorker.controller) return;
+    var RUNNING = 'TAPDECK_VERSION'; // filled in by tool/build_web.sh
     var pending = false;
-    function reloadWhenHidden() {
-      if (pending && document.visibilityState === 'hidden') {
+    var used = false;     // touched or typed on since it was last opened
+    var leaving = false;  // the page is already closing or reloading
+    function reloadIfFree() {
+      if (pending && (!used || document.visibilityState === 'hidden')) {
         pending = false;
         window.location.reload();
       }
     }
-    // An update that lands during a reload can leave that reload hanging. The
-    // page is closing anyway, so start the reload again.
-    var leaving = false;
-    window.addEventListener('beforeunload', function () { leaving = true; });
-    navigator.serviceWorker.addEventListener('controllerchange', function () {
-      if (leaving) { window.location.reload(); return; }
-      pending = true;
-      reloadWhenHidden();
+    function checkForUpdate() {
+      if (!/^\d/.test(RUNNING)) return; // a development build
+      fetch('version.json', { cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (latest) {
+          // Try each version once, in case only part of it is published yet.
+          if (latest.version === RUNNING ||
+              sessionStorage.tdTriedVersion === latest.version) return;
+          sessionStorage.tdTriedVersion = latest.version;
+          pending = true;
+          reloadIfFree();
+        }).catch(function () {}); // offline: try again next time
+    }
+    ['pointerdown', 'touchstart', 'keydown'].forEach(function (type) {
+      window.addEventListener(type, function () { used = true; },
+                              { passive: true, capture: true });
     });
-    document.addEventListener('visibilitychange', reloadWhenHidden);
+    window.addEventListener('beforeunload', function () { leaving = true; });
+    // Sent once, when our worker takes over from the one used up to 1.2.1.
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      if (e.data === 'tapdeck-updated') { pending = true; reloadIfFree(); }
+    });
+    // A worker that takes over during a reload can leave that reload hanging.
+    // The page is closing anyway, so start the reload again.
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (leaving) { window.location.reload(); }
+    });
+    document.addEventListener('visibilitychange', function () {
+      reloadIfFree();
+      if (document.visibilityState !== 'visible') return;
+      used = false;
+      checkForUpdate();
+    });
+    checkForUpdate();
   })();
   </script>
 
@@ -629,6 +660,6 @@
   </script>
 </head>
 <body>
-  <script src="flutter_bootstrap.js" async></script>
+  <script src="flutter_bootstrap.js?v=TAPDECK_VERSION" async></script>
 </body>
 </html>
